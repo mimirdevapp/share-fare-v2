@@ -152,7 +152,7 @@ Error generating stack: `+i.message+`
  *
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
- */const go=ee("X",[["path",{d:"M18 6 6 18",key:"1bl5f8"}],["path",{d:"m6 6 12 12",key:"d8bk6v"}]]),Mu=["bg-blue-500","bg-green-500","bg-purple-500","bg-pink-500","bg-yellow-500","bg-red-500","bg-indigo-500","bg-teal-500","bg-orange-500","bg-cyan-500"],hm={ecityhp:["Ananya S.","Madhurima G.","Shaun A.","Sai","Calvin","Gaman","Sanjana S.","Siddhant✨","Sharanya N.","Hardhik S.","Akshay k."],hsr:["Calvin","Gaman","Hardhik S.","Jason"]},Qn=e=>Mu[e%Mu.length],Wn=e=>e.split(" ").map(t=>t[0]).join("").toUpperCase().slice(0,2),vm=(e,t,n,r)=>{let l=`*ShareFare - Bill Split Summary*
+ */const go=ee("X",[["path",{d:"M18 6 6 18",key:"1bl5f8"}],["path",{d:"m6 6 12 12",key:"d8bk6v"}]]),Mu=["bg-blue-500","bg-green-500","bg-purple-500","bg-pink-500","bg-yellow-500","bg-red-500","bg-indigo-500","bg-teal-500","bg-orange-500","bg-cyan-500"],hm={ecityhp:["Ananya","Madhurima","Sai","Calvin","Gaman","Sanjana","Siddhant","Sharanya","Hardhik","Akshay","Jason","Rama","Kiki"],hsr:["Calvin","Gaman","Hardhik S.","Jason"]},Qn=e=>Mu[e%Mu.length],Wn=e=>e.split(" ").map(t=>t[0]).join("").toUpperCase().slice(0,2),vm=(e,t,n,r)=>{let l=`*ShareFare - Bill Split Summary*
 
 `;return l+=`Bill Amount: ₹${qe(t).toFixed(2)}
 
