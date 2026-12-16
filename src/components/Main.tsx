@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Plus, Trash2, Users, ReceiptIndianRupee, Calculator, ListChecks, ReceiptText, Send, ExternalLink, BadgePercent, ScanText, Loader2, X, Edit2, Check, Hash, Minus } from 'lucide-react';
+import { Plus, Trash2, Users, ReceiptIndianRupee, Calculator, ListChecks, ReceiptText, Send, ExternalLink, BadgePercent, ScanText, Loader2, X, Edit2, Check, Hash, Minus, Clock, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 
 // Color palette for friend avatars
 const AVATAR_COLORS = [
@@ -36,7 +36,7 @@ const getInitials = (name) => {
 };
 const generateShareMessage = (perPerson, billAmount, totalCalculated, difference) => {
   let message = `*ShareFare - Bill Split Summary*\n\n`;
-  message += `Bill Amount: ₹${parseFloat(billAmount).toFixed(2)}\n\n`;
+  message += `Bill Amount: ₹${toNum(billAmount).toFixed(2)}\n\n`;
   message += `*Individual Breakdown:*\n`;
 
   Object.values(perPerson).forEach((person) => {
@@ -46,50 +46,192 @@ const generateShareMessage = (perPerson, billAmount, totalCalculated, difference
   return encodeURIComponent(message);
 };
 
+// ---------------------------------------------------------------------------
+// Persistence
+// localStorage is used (not sessionStorage or cookies):
+//  - sessionStorage is wiped when the tab closes, so history would be lost.
+//  - cookies are capped at ~4KB and get sent with every request.
+//  - localStorage survives tab/browser restarts and holds ~5MB.
+// ---------------------------------------------------------------------------
+const DRAFT_KEY = 'shareFare:draft:v1';     // the bill currently on screen (restored after reload/crash)
+const HISTORY_KEY = 'shareFare:history:v1'; // every saved bill, newest first
+const FRIENDS_KEY = 'shareFareFriends';
+const MAX_HISTORY = 50;
+
+const SCAN_ENDPOINT = 'https://enki-service.vercel.app/api/share-fare-service';
+const SPLITWISE_ENDPOINT = 'https://enki-service.vercel.app/api/splitwise-add-expense';
+
+const readStorage = (key, fallback) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+};
+
+const writeStorage = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {
+    console.warn('Local storage not available or full');
+  }
+};
+
+// Empty or invalid number inputs count as 0 (parseFloat('') is NaN)
+const toNum = (value) => {
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const formatBillDate = (timestamp) =>
+  new Date(timestamp).toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+
+// ---------------------------------------------------------------------------
+// Network error handling
+// ---------------------------------------------------------------------------
+
+// fetch() rejects with a vague "Failed to fetch" when the network is down / blocked.
+const safeFetch = async (url, options) => {
+  try {
+    return await fetch(url, options);
+  } catch (e) {
+    throw Object.assign(
+      new Error('Could not reach the server. Check your internet connection and try again.'),
+      { network: true, original: e?.message }
+    );
+  }
+};
+
+const throwIfNotOk = async (response, fallbackMessage) => {
+  if (response.ok) return;
+  const body = await response.text().catch(() => '');
+  let message = '';
+  try {
+    const json = JSON.parse(body);
+    message = typeof json.error === 'string' ? json.error : json.error?.message || json.message || '';
+  } catch (e) {
+    // body wasn't JSON (e.g. an HTML 500 page) - fall through to the fallback message
+  }
+  throw Object.assign(new Error(message || fallbackMessage), {
+    status: response.status,
+    statusText: response.statusText,
+    body,
+  });
+};
+
+const readJson = (response) =>
+  response.json().catch(() => {
+    throw new Error('The server sent a response that could not be read.');
+  });
+
+// Short message for the user + technical details shown behind "View more details".
+const describeFetchError = (error, endpoint, fallbackMessage) => {
+  const lines = [`Request: ${endpoint}`];
+  if (error?.status) {
+    lines.push(`HTTP status: ${error.status}${error.statusText ? ` ${error.statusText}` : ''}`);
+  } else if (error?.network) {
+    lines.push('HTTP status: no response received (offline, CORS block or server unreachable)');
+  }
+  lines.push(`Reason: ${error?.message || 'Unknown error'}`);
+  if (error?.original) lines.push(`Browser error: ${error.original}`);
+  if (error?.body) lines.push(`Server response: ${String(error.body).slice(0, 500)}`);
+  lines.push(`Online: ${navigator.onLine ? 'yes' : 'no'}`);
+  lines.push(`Time: ${new Date().toISOString()}`);
+
+  return {
+    id: Date.now(),
+    message: error?.message || fallbackMessage,
+    details: lines.join('\n'),
+  };
+};
+
+// Error box shown under the action that failed. Details are hidden until "View more details" is clicked.
+const ErrorNotice = ({ error, onDismiss }: { error: any; onDismiss?: () => void }) => {
+  const [open, setOpen] = useState(false);
+  if (!error) return null;
+
+  return (
+    <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
+      <div className="flex items-start gap-2">
+        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+        <div className="flex-1 min-w-0">
+          <p>{error.message}</p>
+          {error.details && (
+            <button
+              type="button"
+              onClick={() => setOpen(prev => !prev)}
+              aria-expanded={open}
+              className="mt-1 inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:text-red-900"
+            >
+              {open ? 'Hide details' : 'View more details'}
+              {open ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+          )}
+        </div>
+        {onDismiss && (
+          <button type="button" onClick={onDismiss} aria-label="Dismiss error" className="text-red-400 hover:text-red-700">
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+      {open && error.details && (
+        <pre className="mt-2 p-2 bg-white border border-red-200 rounded text-xs text-red-800 whitespace-pre-wrap break-words">
+          {error.details}
+        </pre>
+      )}
+    </div>
+  );
+};
+
 export default function Main() {
-  const [billAmount, setBillAmount] = useState('');
-  const [currentBillId, setCurrentBillId] = useState(null);
-  const [friends, setFriends] = useState([]);
-  const [expenses, setExpenses] = useState([]);
-  const [expenseShares, setExpenseShares] = useState([]);
+  // Restore whatever was on screen last time (reload, crash, closed tab...)
+  const [draft] = useState(() => readStorage(DRAFT_KEY, null));
+  const [history, setHistory] = useState(() => readStorage(HISTORY_KEY, []));
+
+  const [billAmount, setBillAmount] = useState(draft?.billAmount ?? '');
+  const [currentBillId, setCurrentBillId] = useState(draft?.currentBillId ?? null);
+  const [friends, setFriends] = useState(draft?.friends ?? []);
+  const [expenses, setExpenses] = useState(draft?.expenses ?? []);
+  const [expenseShares, setExpenseShares] = useState(draft?.expenseShares ?? []);
   const [savedFriendNames, setSavedFriendNames] = useState([]);
 
-  const [newFriendName, setNewFriendName] = useState('');
+  const [newFriendName, setNewFriendName] = useState(draft?.newFriendName ?? '');
   const [groupCode, setGroupCode] = useState('');
   const [groupCodeError, setGroupCodeError] = useState('');
-  const [newExpense, setNewExpense] = useState({ dish_name: '', cost: '' });
-  const [selectedFriends, setSelectedFriends] = useState([]);
-  const [selectedQuantities, setSelectedQuantities] = useState({});
+  const [newExpense, setNewExpense] = useState(draft?.newExpense ?? { dish_name: '', cost: '' });
+  const [selectedFriends, setSelectedFriends] = useState(draft?.selectedFriends ?? []);
+  const [selectedQuantities, setSelectedQuantities] = useState(draft?.selectedQuantities ?? {});
 
-  const [taxAmount, setTaxAmount] = useState('0');
-  const [serviceFee, setServiceFee] = useState('0');
-  const [tips, setTips] = useState('0');
-  const [discountType, setDiscountType] = useState('flat');
-  const [discountValue, setDiscountValue] = useState('0');
+  const [taxAmount, setTaxAmount] = useState(draft?.taxAmount ?? '0');
+  const [serviceFee, setServiceFee] = useState(draft?.serviceFee ?? '0');
+  const [tips, setTips] = useState(draft?.tips ?? '0');
+  const [discountType, setDiscountType] = useState(draft?.discountType ?? 'flat');
+  const [discountValue, setDiscountValue] = useState(draft?.discountValue ?? '0');
 
   const [isProcessing, setIsProcessing] = useState(false);
-  const [uploadError, setUploadError] = useState('');
+  const [uploadError, setUploadError] = useState<any>(null);
   const fileInputRef = useRef(null);
 
-  const [editingExpenseId, setEditingExpenseId] = useState(null);
-  const [editingExpenseShares, setEditingExpenseShares] = useState([]);
-  const [editingQuantities, setEditingQuantities] = useState({});
+  const [editingExpenseId, setEditingExpenseId] = useState(draft?.editingExpenseId ?? null);
+  const [editingExpenseShares, setEditingExpenseShares] = useState(draft?.editingExpenseShares ?? []);
+  const [editingQuantities, setEditingQuantities] = useState(draft?.editingQuantities ?? {});
 
   const [splitwiseLoading, setSplitWiseLoading] = useState(false);
-  
-  const [isEditingBillAmount, setIsEditingBillAmount] = useState(false);
-  const [editedBillAmount, setEditedBillAmount] = useState(billAmount);
+  const [splitwiseError, setSplitwiseError] = useState<any>(null);
 
-  // Load saved friends and API key on mount
+  const [isEditingBillAmount, setIsEditingBillAmount] = useState(false);
+  const [editedBillAmount, setEditedBillAmount] = useState(draft?.billAmount ?? '');
+
+  // Load quick-add friend names on mount
   useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem('shareFareFriends');
-      if (saved) {
-        setSavedFriendNames(JSON.parse(saved));
-      }
-    } catch (e) {
-      console.log('Session storage not available');
-    }
+    const saved = readStorage(FRIENDS_KEY, []);
+    if (Array.isArray(saved)) setSavedFriendNames(saved);
   }, []);
 
   // Update edited bill amount when billAmount changes
@@ -101,14 +243,47 @@ export default function Main() {
   useEffect(() => {
     if (friends.length > 0) {
       const names = friends.map(f => f.name);
-      try {
-        sessionStorage.setItem('shareFareFriends', JSON.stringify(names));
-        setSavedFriendNames(names);
-      } catch (e) {
-        console.log('Session storage not available');
-      }
+      writeStorage(FRIENDS_KEY, names);
+      setSavedFriendNames(names);
     }
   }, [friends]);
+
+  // Autosave the full working state on every change, so a reload or interruption
+  // (even mid-typing) brings back exactly what was on screen.
+  useEffect(() => {
+    writeStorage(DRAFT_KEY, {
+      billAmount, currentBillId, friends, expenses, expenseShares,
+      newFriendName, newExpense, selectedFriends, selectedQuantities,
+      taxAmount, serviceFee, tips, discountType, discountValue,
+      editingExpenseId, editingExpenseShares, editingQuantities,
+    });
+  }, [
+    billAmount, currentBillId, friends, expenses, expenseShares,
+    newFriendName, newExpense, selectedFriends, selectedQuantities,
+    taxAmount, serviceFee, tips, discountType, discountValue,
+    editingExpenseId, editingExpenseShares, editingQuantities,
+  ]);
+
+  // Keep the current bill up to date in the history list (ignores empty bills).
+  useEffect(() => {
+    if (!currentBillId) return;
+    if (friends.length === 0 && expenses.length === 0) return;
+
+    const data = { billAmount, friends, expenses, expenseShares, taxAmount, serviceFee, tips, discountType, discountValue };
+
+    setHistory(prev => {
+      const existing = prev.find(b => b.id === currentBillId);
+      if (existing && JSON.stringify(existing.data) === JSON.stringify(data)) return prev;
+      const now = Date.now();
+      const entry = { id: currentBillId, createdAt: existing?.createdAt ?? now, updatedAt: now, data };
+      return [entry, ...prev.filter(b => b.id !== currentBillId)].slice(0, MAX_HISTORY);
+    });
+  }, [currentBillId, billAmount, friends, expenses, expenseShares, taxAmount, serviceFee, tips, discountType, discountValue]);
+
+  // Persist history whenever it changes
+  useEffect(() => {
+    writeStorage(HISTORY_KEY, history);
+  }, [history]);
 
   const createBill = () => {
     if (!billAmount || parseFloat(billAmount) <= 0) return;
@@ -123,23 +298,21 @@ export default function Main() {
 
   const processBillImage = async (file) => {
     setIsProcessing(true);
-    setUploadError('');
+    setUploadError(null);
+    let response;
 
     try {
       const formData = new FormData();
       formData.append("file", file);
 
-      const response = await fetch("https://enki-service.vercel.app/api/share-fare-service", {
+      response = await safeFetch(SCAN_ENDPOINT, {
         method: "POST",
         body: formData,
       });
 
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error?.message || 'Failed to process image');
-      }
+      await throwIfNotOk(response, 'Failed to process image');
 
-      const data = await response.json();
+      const data = await readJson(response);
 
       if (!data.success || !data.billData) {
         throw new Error('Invalid response format from server');
@@ -170,15 +343,15 @@ export default function Main() {
         const newExpenses = billData.items.map((item, index) => ({
           id: `${newBillId}-${index}`,
           dish_name: item.name,
-          cost: parseFloat(item.price)
+          cost: toNum(item.price)
         }));
         setExpenses(newExpenses);
       }
 
-      setUploadError('');
+      setUploadError(null);
     } catch (error) {
       console.error('Error processing bill:', error);
-      setUploadError(error.message || 'Failed to process bill image. Please try again.');
+      setUploadError(describeFetchError(error, SCAN_ENDPOINT, 'Failed to process bill image. Please try again.'));
     } finally {
       setIsProcessing(false);
     }
@@ -188,7 +361,7 @@ export default function Main() {
     const file = event.target.files?.[0];
     if (file) {
       if (!file.type.startsWith('image/')) {
-        setUploadError('Please upload an image file');
+        setUploadError({ id: Date.now(), message: 'Please upload an image file' });
         return;
       }
       processBillImage(file);
@@ -328,32 +501,30 @@ export default function Main() {
 
   const sendToSplitwise = async () => {
   setSplitWiseLoading(true);
-  
+  setSplitwiseError(null);
+
   try {
     const expenseData = Object.values(perPerson).map(person => ({
       name: person.name,
       amount: person.amount,
     }));
 
-    const response = await fetch('https://enki-service.vercel.app/api/splitwise-add-expense', {
+    const response = await safeFetch(SPLITWISE_ENDPOINT, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        billAmount: parseFloat(billAmount),
+        billAmount: toNum(billAmount),
         billDescription: `ShareFare Bill`,
         expenses: expenseData
       })
     });
 
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Failed to sync with Splitwise');
-    }
+    await throwIfNotOk(response, 'Failed to sync with Splitwise');
 
-    const data = await response.json();
-    
+    const data = await readJson(response);
+
     if (data.notFound && data.notFound.length > 0) {
       alert(`${data.message}\n\nThese friends weren't found in your Splitwise account. Please add them first:\n${data.notFound.join(', ')}`);
     } else {
@@ -368,7 +539,7 @@ export default function Main() {
     }
     
   } catch (error) {
-    alert(`Failed to add to Splitwise: ${error.message}`);
+    setSplitwiseError(describeFetchError(error, SPLITWISE_ENDPOINT, 'Failed to add to Splitwise. Please try again.'));
   } finally {
     setSplitWiseLoading(false);
   }
@@ -448,11 +619,11 @@ export default function Main() {
     });
 
     const discountAmount = discountType === 'percentage'
-      ? (totalExpenses * parseFloat(discountValue) / 100)
-      : parseFloat(discountValue);
+      ? (totalExpenses * toNum(discountValue) / 100)
+      : toNum(discountValue);
 
     const afterDiscount = totalExpenses - discountAmount;
-    const commonTotal = parseFloat(taxAmount) + parseFloat(serviceFee) + parseFloat(tips);
+    const commonTotal = toNum(taxAmount) + toNum(serviceFee) + toNum(tips);
     const perPersonCommonCost = commonTotal / friends.length;
 
     const itemsSubtotal = totalExpenses;
@@ -467,7 +638,7 @@ export default function Main() {
     });
 
     const totalCalculated = Object.values(perPerson).reduce((sum, person) => sum + person.amount, 0);
-    const difference = parseFloat(billAmount) - totalCalculated;
+    const difference = toNum(billAmount) - totalCalculated;
 
     return { perPerson, totalCalculated, difference };
   };
@@ -490,12 +661,46 @@ export default function Main() {
     setServiceFee('0');
     setTips('0');
     setDiscountValue('0');
-    setUploadError('');
+    setUploadError(null);
+    setSplitwiseError(null);
     setEditingExpenseId(null);
     setEditingExpenseShares([]);
     setEditingQuantities({});
     setIsEditingBillAmount(false);
     setEditedBillAmount('');
+  };
+
+  // Load a previous bill from history so it can be viewed and edited
+  const openBill = (bill) => {
+    const d = bill.data;
+    setCurrentBillId(bill.id);
+    setBillAmount(d.billAmount ?? '');
+    setFriends(d.friends ?? []);
+    setExpenses(d.expenses ?? []);
+    setExpenseShares(d.expenseShares ?? []);
+    setTaxAmount(d.taxAmount ?? '0');
+    setServiceFee(d.serviceFee ?? '0');
+    setTips(d.tips ?? '0');
+    setDiscountType(d.discountType ?? 'flat');
+    setDiscountValue(d.discountValue ?? '0');
+
+    setNewFriendName('');
+    setGroupCode('');
+    setGroupCodeError('');
+    setNewExpense({ dish_name: '', cost: '' });
+    setSelectedFriends([]);
+    setSelectedQuantities({});
+    setEditingExpenseId(null);
+    setEditingExpenseShares([]);
+    setEditingQuantities({});
+    setIsEditingBillAmount(false);
+    setUploadError(null);
+    setSplitwiseError(null);
+  };
+
+  const deleteBill = (billId) => {
+    if (!window.confirm('Delete this bill from your history?')) return;
+    setHistory(prev => prev.filter(b => b.id !== billId));
   };
 
   // Small reusable +/- quantity stepper used in both "add expense" and "edit expense" flows.
@@ -530,10 +735,14 @@ export default function Main() {
             ShareFare
           </h1>
           <p className="text-slate-600">Split bills fairly among friends</p>
+          {currentBillId && (
+            <p className="text-xs text-slate-400 mt-1">Saved automatically. Tap ShareFare to go back to your bills.</p>
+          )}
         </div>
 
         {!currentBillId ? (
-          <div className="bg-white rounded-xl shadow-lg p-8 max-w-md mx-auto">
+          <div className="max-w-md mx-auto">
+          <div className="bg-white rounded-xl shadow-lg p-8">
             <h2 className="text-2xl font-semibold text-slate-800 mb-4">Enter Bill Amount</h2>
             <div className="space-y-4">
               <div>
@@ -591,12 +800,58 @@ export default function Main() {
                   onChange={handleFileSelect}
                   className="hidden"
                 />
-                {uploadError && (
-                  <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
-                    {uploadError}
-                  </div>
-                )}
+                <ErrorNotice key={uploadError?.id} error={uploadError} onDismiss={() => setUploadError(null)} />
               </div>
+            </div>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-lg p-6 mt-6">
+              <h2 className="text-lg font-semibold text-slate-800 mb-3 flex items-center gap-2">
+                <Clock className="w-5 h-5 text-blue-600" />
+                Previous Bills
+                {history.length > 0 && (
+                  <span className="text-xs font-semibold bg-slate-100 text-slate-600 rounded-full px-2 py-0.5">{history.length}</span>
+                )}
+              </h2>
+              {history.length === 0 ? (
+                <p className="text-slate-500 text-sm text-center py-2">Your saved bills will show up here.</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {history.map(bill => {
+                    const amount = parseFloat(bill.data.billAmount);
+                    const friendCount = bill.data.friends?.length ?? 0;
+                    const itemCount = bill.data.expenses?.length ?? 0;
+                    return (
+                      <div key={bill.id} className="flex items-center gap-2 bg-slate-50 hover:bg-slate-100 rounded-lg transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => openBill(bill)}
+                          className="flex-1 min-w-0 text-left px-4 py-3"
+                          title="Open and edit this bill"
+                        >
+                          <div className="flex justify-between items-baseline gap-2">
+                            <span className="font-semibold text-slate-800">
+                              {Number.isFinite(amount) ? `₹ ${amount.toFixed(2)}` : 'Bill'}
+                            </span>
+                            <span className="text-xs text-slate-500 whitespace-nowrap">{formatBillDate(bill.updatedAt)}</span>
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5">
+                            {friendCount} {friendCount === 1 ? 'friend' : 'friends'} • {itemCount} {itemCount === 1 ? 'item' : 'items'}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteBill(bill.id)}
+                          className="text-red-500 hover:text-red-700 transition-colors pr-4"
+                          aria-label="Delete bill"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -606,6 +861,12 @@ export default function Main() {
                 <h2 className="text-xl font-semibold text-slate-800 mb-4 flex items-center gap-2">
                   <Users className="w-5 h-5 text-blue-600" />
                   Friends
+                  <span
+                    className="text-xs font-semibold bg-blue-100 text-blue-700 rounded-full px-2 py-0.5"
+                    aria-label={`${friends.length} ${friends.length === 1 ? 'friend' : 'friends'}`}
+                  >
+                    {friends.length}
+                  </span>
                 </h2>
                 <div className="flex gap-2 mb-4">
                   <input
@@ -971,6 +1232,9 @@ export default function Main() {
                 <h2 className="text-xl font-semibold text-slate-800 mb-4 flex items-center gap-2">
                   <Calculator className="w-5 h-5 text-blue-600" />
                   Summary
+                  <span className="text-xs font-semibold bg-slate-100 text-slate-600 rounded-full px-2 py-0.5">
+                    {friends.length} {friends.length === 1 ? 'friend' : 'friends'}
+                  </span>
                 </h2>
                 <div className="space-y-4">
                   <div className="pb-4 border-b border-slate-200">
@@ -982,7 +1246,7 @@ export default function Main() {
                           className="font-semibold text-sm border-b-2 border-dotted border-blue-500 cursor-pointer hover:border-blue-700 transition-colors"
                           title="Click to edit bill amount"
                         >
-                          ₹ {parseFloat(billAmount).toFixed(2)}
+                          ₹ {toNum(billAmount).toFixed(2)}
                         </span>
                       )}
                     </div>
@@ -1073,6 +1337,7 @@ export default function Main() {
                         </>
                       )}
                     </button>
+                    <ErrorNotice key={splitwiseError?.id} error={splitwiseError} onDismiss={() => setSplitwiseError(null)} />
                   </div>
                 </div>
               </div>
