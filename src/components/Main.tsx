@@ -16,7 +16,7 @@ const AVATAR_COLORS = [
 ];
 
 const FRIEND_GROUPS = {
-  'ecityhp': ['Ananya S.', 'Madhurima G.', 'Shaun A.', 'Sai', 'Calvin', 'Gaman', 'Sanjana S.', 'Siddhant✨', 'Sharanya N.', 'Hardhik S.', 'Akshay k.'],
+  'ecityhp': ['Ananya', 'Madhurima', 'Sai', 'Calvin', 'Gaman', 'Sanjana', 'Siddhant', 'Sharanya', 'Hardhik', 'Akshay', 'Jason', 'Rama', 'Kiki'],
   'hsr': ['Calvin', 'Gaman', 'Hardhik S.', 'Jason'],
 };
 
